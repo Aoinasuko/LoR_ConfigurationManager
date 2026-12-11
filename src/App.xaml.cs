@@ -12,12 +12,18 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        bool playtest = e.Args.Length > 0 && e.Args[0].Equals("--playtest", StringComparison.OrdinalIgnoreCase);
         instanceLock = new Mutex(false, @"Local\RuinaProfiles.Manager.v1");
         try { ownsLock = instanceLock.WaitOne(0); }
         catch (AbandonedMutexException) { ownsLock = true; }
+        if (playtest)
+        {
+            Shutdown(PlaytestCommand.Execute(AppContext.BaseDirectory, e.Args[1..], ownsLock));
+            return;
+        }
         if (!ownsLock)
         {
-            MessageBox.Show("インスタンス管理は既に開いています。", "Library of Ruina");
+            MessageBox.Show("別の管理画面またはバックグラウンドのテスト処理が実行中です。", "Library of Ruina");
             Shutdown();
             return;
         }

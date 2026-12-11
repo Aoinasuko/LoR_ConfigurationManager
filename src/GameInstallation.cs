@@ -154,20 +154,33 @@ public sealed record GameInstallation(string GameDirectory, string WorkshopDirec
             throw new DirectoryNotFoundException($"設定で {Executable} を含むゲームフォルダーを指定してください。");
     }
 
-    public static bool IsGameRunning()
+    public static bool IsGameProcessRunning()
     {
         var games = Process.GetProcessesByName("LibraryOfRuina");
         bool running = games.Length > 0;
         foreach (var process in games) process.Dispose();
-        if (!running)
-        {
-            try { running = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam\Apps\" + AppId, "Running", 0) is int value && value != 0; }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
-        }
-        // Steam may briefly show a launch dialog before the Unity process exists.
         if (running) Interlocked.Exchange(ref pendingLaunchUntil, 0);
-        return running || Environment.TickCount64 < Interlocked.Read(ref pendingLaunchUntil);
+        return running;
     }
+
+    public static bool IsGameObserved()
+    {
+        if (IsGameProcessRunning()) return true;
+        try
+        {
+            if (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam\Apps\" + AppId, "Running", 0) is int flag && flag != 0)
+            {
+                Interlocked.Exchange(ref pendingLaunchUntil, 0);
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
+        return false;
+    }
+
+    // A launch request may briefly precede both the Unity process and Steam's Running flag.
+    public static bool IsGameRunning() =>
+        IsGameObserved() || Environment.TickCount64 < Interlocked.Read(ref pendingLaunchUntil);
 
     public void LaunchModded()
     {

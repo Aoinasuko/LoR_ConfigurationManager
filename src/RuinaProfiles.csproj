@@ -18,4 +18,8 @@
     <DebugType>embedded</DebugType>
   </PropertyGroup>
   <ItemGroup><Resource Include="Library.ico" /></ItemGroup>
+  <ItemGroup>
+    <Content Include="..\playtest\**\*" Link="%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
 </Project>

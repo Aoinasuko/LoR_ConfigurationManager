@@ -46,6 +46,7 @@ internal sealed class EnvironmentManager
         Game.ValidateGame();
         Profiles.Recover();
         Profiles.ValidateLive();
+        Profiles.FinishObservedPlay(Game.AutoBackupAfterPlay);
         Mods.RecoverDeployment(Game.GameDirectory, Game.SaveDirectory);
         IReadOnlyList<ModEntry> catalog = profile == null ? [] : Scan();
         var change = new Change(profile?.Id, profile?.SelectedMods ?? []);

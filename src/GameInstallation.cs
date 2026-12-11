@@ -8,6 +8,8 @@ namespace RuinaProfiles;
 
 public sealed record GameInstallation(string GameDirectory, string WorkshopDirectory, string SaveDirectory)
 {
+    public bool AutoBackupAfterPlay { get; init; } = true;
+
     private const string AppId = "1256670";
     private const string Executable = "LibraryOfRuina.exe";
     private static long pendingLaunchUntil;
@@ -60,10 +62,17 @@ public sealed record GameInstallation(string GameDirectory, string WorkshopDirec
         finally { File.Delete(tmp); }
     }
 
-    private GameInstallation Normalized() => new(
-        Normalize(GameDirectory, allowEmpty: true),
-        Normalize(WorkshopDirectory, allowEmpty: true),
-        Normalize(SaveDirectory, allowEmpty: false));
+    internal bool HasSameFolders(GameInstallation other) =>
+        string.Equals(GameDirectory, other.GameDirectory, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(WorkshopDirectory, other.WorkshopDirectory, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(SaveDirectory, other.SaveDirectory, StringComparison.OrdinalIgnoreCase);
+
+    private GameInstallation Normalized() => this with
+    {
+        GameDirectory = Normalize(GameDirectory, allowEmpty: true),
+        WorkshopDirectory = Normalize(WorkshopDirectory, allowEmpty: true),
+        SaveDirectory = Normalize(SaveDirectory, allowEmpty: false)
+    };
 
     private static string Normalize(string? path, bool allowEmpty)
     {

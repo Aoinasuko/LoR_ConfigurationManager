@@ -15,7 +15,7 @@ public partial class MainWindow : Window
     private Dictionary<string, ProfileInfo> profiles = new(StringComparer.OrdinalIgnoreCase);
     private List<ModRow> rows = [];
     private ProfileInfo? selected;
-    private bool ready, busy, refreshingList, wasRunning;
+    private bool ready, busy, refreshingList, gameObserved;
     private static readonly StringComparer KeyComparer = StringComparer.OrdinalIgnoreCase;
 
     private sealed class ModRow(string key, ModEntry? entry, bool enabled) : INotifyPropertyChanged
@@ -40,7 +40,8 @@ public partial class MainWindow : Window
     }
     private sealed record BackupRow(SaveBackup Backup)
     {
-        public string Id => Backup.BeforeRestore ? "復元前の自動バックアップ" : "手動バックアップ";
+        public string Id => Backup.PlaySessionId != null ? "ゲーム終了時の自動バックアップ" :
+            Backup.BeforeRestore ? "復元前の自動バックアップ" : "手動バックアップ";
         public string Date => Backup.CreatedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss");
     }
 
@@ -50,7 +51,11 @@ public partial class MainWindow : Window
         var root = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         manager = new EnvironmentManager(root, GameInstallation.Load(root));
         ContentRendered += FirstLoad;
-        Closing += (_, args) => { if (busy) args.Cancel = true; };
+        Closing += (_, args) =>
+        {
+            if (busy) { args.Cancel = true; return; }
+            if (!gameObserved) ObserveRunningGame();
+        };
         Closed += (_, _) => monitor.Stop();
         monitor.Tick += Monitor_Tick;
     }
@@ -61,16 +66,17 @@ public partial class MainWindow : Window
         ready = true;
         await Run("環境を読み込み中…", async () =>
         {
-            wasRunning = GameInstallation.IsGameRunning();
+            ObserveRunningGame();
+            bool wasRunning = gameObserved || GameInstallation.IsGameRunning();
             string? recoveryError = null;
             if (!wasRunning)
             {
-                try { await Task.Run(() => { manager.Recover(); manager.Profiles.SyncActive(); }); }
+                try { await Task.Run(SyncAfterPlay); }
                 catch (Exception ex) { recoveryError = ex.Message; }
             }
             await Reload(manager.Profiles.ActiveId);
             Status.Text = wasRunning ? "ゲームを起動中です。終了後に環境を切り替えられます。" :
-                !Directory.Exists(manager.Game.GameDirectory) ? "ゲーム本体を検出できませんでした。「フォルダ設定」で保存先を指定してください。" : "Steam のゲームフォルダを読み込みました。";
+                !Directory.Exists(manager.Game.GameDirectory) ? "ゲーム本体を検出できませんでした。「設定」で保存先を指定してください。" : "Steam のゲームフォルダを読み込みました。";
             if (recoveryError != null) throw new IOException("ゲーム環境を読み込めませんでした。\n" + recoveryError);
         });
         monitor.Start();
@@ -78,17 +84,33 @@ public partial class MainWindow : Window
 
     private async void Monitor_Tick(object? sender, EventArgs e)
     {
-        if (busy || OwnedWindows.Count > 0) return;
-        bool running = GameInstallation.IsGameRunning();
-        bool ended = wasRunning && !running;
-        wasRunning = running;
-        if (ended)
-            await Run("セーブを同期中…", async () =>
-            {
-                await Task.Run(() => { manager.Recover(); manager.Profiles.SyncActive(); });
-                RefreshState();
-                Status.Text = "ゲームの終了を確認しました。セーブは最新の状態です。";
-            });
+        if (busy) return;
+        if (!gameObserved) { ObserveRunningGame(); return; }
+        if (GameInstallation.IsGameRunning() || OwnedWindows.Count > 0) return;
+        gameObserved = false;
+        await Run("プレイ後のセーブを保存中…", async () =>
+        {
+            var backup = await Task.Run(SyncAfterPlay);
+            ShowBackups();
+            Status.Text = backup == null ? "ゲームの終了を確認しました。セーブは最新の状態です。" :
+                $"「{manager.Profiles.ActiveId}」のセーブを自動バックアップしました。";
+        });
+    }
+
+    private void ObserveRunningGame()
+    {
+        if (!GameInstallation.IsGameProcessRunning()) return;
+        gameObserved = true;
+        try { manager.Profiles.RememberObservedPlay(); }
+        catch (Exception ex) { Report(ex); }
+    }
+
+    private SaveBackup? SyncAfterPlay()
+    {
+        manager.Recover();
+        var backup = manager.Profiles.FinishObservedPlay(manager.Game.AutoBackupAfterPlay);
+        if (backup == null) manager.Profiles.SyncActive();
+        return backup;
     }
 
     private async Task Run(string label, Func<Task> action)
@@ -250,7 +272,6 @@ public partial class MainWindow : Window
             if (launch)
             {
                 manager.Game.LaunchModded();
-                wasRunning = true;
                 Status.Text = $"Steam に「{profile.Name}」のMOD有効起動を依頼しました。";
             }
         });
@@ -273,16 +294,22 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (manager.Profiles.ActiveId != null || manager.Pending) throw new InvalidOperationException("フォルダ設定を変更するには、先に「元の環境に戻す」を実行してください。");
-            var settings = ProfileDialogs.Settings(this, manager.Game);
+            bool CanEditFolders() => !manager.Pending &&
+                !File.Exists(Path.Combine(manager.Root, "Instance", ".manager", "switch.json")) &&
+                manager.Profiles.ActiveId == null && !GameInstallation.IsGameRunning();
+            var settings = ProfileDialogs.Settings(this, manager.Game, CanEditFolders());
             if (settings == null) return;
-            await Run("フォルダを確認中…", async () =>
+            bool foldersChanged = !manager.Game.HasSameFolders(settings);
+            await Run("設定を保存中…", async () =>
             {
+                if (foldersChanged && !CanEditFolders())
+                    throw new InvalidOperationException("フォルダを変更するにはゲームを終了し、元の環境に戻してください。");
                 var replacement = new EnvironmentManager(manager.Root, settings);
-                var scanned = await Task.Run(replacement.Scan);
+                var scanned = foldersChanged ? await Task.Run(replacement.Scan) : catalog;
                 settings.Save(manager.Root);
-                manager = replacement; catalog = scanned; ShowProfile();
-                Status.Text = "フォルダ設定を保存しました。";
+                manager = replacement;
+                if (foldersChanged) { catalog = scanned; ShowProfile(); }
+                Status.Text = "設定を保存しました。";
             });
         }
         catch (Exception ex) { Report(ex); }
@@ -344,7 +371,12 @@ public partial class MainWindow : Window
         if (!Confirm("セーブを復元", $"「{profile.Name}」のセーブを {row.Date} の状態に戻します。復元直前の状態もバックアップに保存します。", "復元する")) return;
         await Run("セーブを復元中…", async () =>
         {
-            await Task.Run(() => { EnvironmentManager.EnsureGameClosed(); manager.Profiles.Restore(profile.Id, row.Backup.Id); });
+            await Task.Run(() =>
+            {
+                EnvironmentManager.EnsureGameClosed();
+                manager.Profiles.FinishObservedPlay(manager.Game.AutoBackupAfterPlay);
+                manager.Profiles.Restore(profile.Id, row.Backup.Id);
+            });
             ShowBackups(); Status.Text = $"「{profile.Name}」のセーブを復元しました。";
         });
     }

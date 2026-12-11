@@ -22,6 +22,7 @@ internal static class PlaytestSession
         public GameInstallation? Installation { get; set; }
         public DateTimeOffset? LaunchRequestedAtUtc { get; set; }
         public bool GameObserved { get; set; }
+        public string? AutoBackupId { get; set; }
         public bool Restored { get; set; }
         public string? Error { get; set; }
     }
@@ -70,7 +71,7 @@ internal static class PlaytestSession
             try { manager.Game.LaunchModded(); }
             catch { state.LaunchRequestedAtUtc = null; throw; }
             launchAccepted = true;
-            Observe(file, state);
+            Observe(manager, file, state);
         }
         catch (Exception ex) { state.Error = ex.Message; }
 
@@ -88,7 +89,7 @@ internal static class PlaytestSession
         return state.Error == null ? 0 : 1;
     }
 
-    private static void Observe(string file, State state)
+    private static void Observe(EnvironmentManager manager, string file, State state)
     {
         var elapsed = Stopwatch.StartNew();
         while (!GameInstallation.IsGameProcessRunning())
@@ -99,6 +100,7 @@ internal static class PlaytestSession
         }
         state.GameObserved = true;
         Save(file, state, "Running");
+        manager.Profiles.RememberObservedPlay(BackupSessionId(state));
         elapsed.Restart();
         while (elapsed.Elapsed < ExitWindow)
         {
@@ -154,6 +156,12 @@ internal static class PlaytestSession
                 if (!Same(target, state.Instance) && !Same(target, state.PreviousId))
                     throw new IOException("別の環境切替が進行中です。管理画面で状態を確認してください。");
             }
+            if (state.GameObserved && manager.Game.AutoBackupAfterPlay && state.AutoBackupId == null &&
+                Same(current, state.Instance) && !manager.Pending)
+            {
+                try { state.AutoBackupId = manager.Profiles.BackupAfterPlay(state.Instance, BackupSessionId(state)).Id; }
+                catch (Exception ex) { throw new IOException($"ゲーム終了時の自動バックアップを作成できませんでした。\n{ex.Message}", ex); }
+            }
             Save(file, state, "Restoring");
             // Even if the live save still belongs to the previous instance, a pending
             // transaction can already have changed its mods. Supersede it with the original.
@@ -166,7 +174,7 @@ internal static class PlaytestSession
                         ?? throw new IOException($"元のインスタンスが見つかりません。\n{state.PreviousId}");
                     previous = previous with { SelectedMods = state.PreviousMods };
                 }
-                if (Same(state.Instance, state.PreviousId)) manager.Profiles.SyncActive();
+                if (Same(state.Instance, state.PreviousId) && state.AutoBackupId == null) manager.Profiles.SyncActive();
                 manager.ChangeTo(previous);
             }
             return true;
@@ -183,6 +191,7 @@ internal static class PlaytestSession
     }
 
     private static bool Same(string? left, string? right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    private static string BackupSessionId(State state) => "playtest/" + state.JobId;
     private static bool NeedsRecovery(string phase) => phase is "Applying" or "Launching" or "Running" or "Restoring" or "RecoveryRequired";
     private static State Read(string file) => JsonSerializer.Deserialize<State>(File.ReadAllBytes(file), Json)
         ?? throw new InvalidDataException($"テストの記録を読み込めません。\n{file}");

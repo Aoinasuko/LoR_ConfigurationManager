@@ -38,7 +38,7 @@
       <TextBlock Text="ゲームに適用中" Foreground="#B6C8BB" FontSize="12"/>
       <TextBlock x:Name="LiveName" Text="元の環境" Foreground="#FAFAED" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,2,0,10"/>
       <Button x:Name="RevertButton" Content="元の環境に戻す" Style="{StaticResource SideButton}" Click="Revert_Click" Margin="0,0,0,7"/>
-      <Button Content="フォルダ設定" Style="{StaticResource SideButton}" Click="Settings_Click"/>
+      <Button Content="設定" Style="{StaticResource SideButton}" Click="Settings_Click"/>
      </StackPanel>
     </Grid>
    </Border>

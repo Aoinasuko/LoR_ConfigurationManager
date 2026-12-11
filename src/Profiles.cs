@@ -3,7 +3,10 @@ using System.Text.Json;
 namespace RuinaProfiles;
 
 public sealed record ProfileInfo(string Id, string Name, string[] SelectedMods);
-public sealed record SaveBackup(string Id, DateTimeOffset CreatedAt, bool BeforeRestore);
+public sealed record SaveBackup(string Id, DateTimeOffset CreatedAt, bool BeforeRestore)
+{
+    public string? PlaySessionId { get; init; }
+}
 
 public sealed class ProfileStore
 {
@@ -12,9 +15,11 @@ public sealed class ProfileStore
     private readonly string live;
     private string ActiveFile => Path.Combine(manager, "active.json");
     private string PendingFile => Path.Combine(manager, "switch.json");
+    private string ObservedPlayFile => Path.Combine(manager, "observed-play.json");
     private string OriginalSave => Path.Combine(manager, "OriginalSave");
     private sealed record ActiveState(string? Id, string LivePath);
     private sealed record Transfer(Guid Token, string? Target, string LivePath);
+    private sealed record ObservedPlay(string Instance, string SessionId);
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
@@ -95,6 +100,26 @@ public sealed class ProfileStore
 
     public void ValidateLive() => ValidateLiveDirectory();
 
+    // Keep the observation across GUI restarts. Only the manager's mutex holder writes this
+    // file. Recording a running game must never replay a pending live-save transfer.
+    internal void RememberObservedPlay(string? sessionId = null)
+    {
+        if (File.Exists(PendingFile) || ActiveId is not string id) return;
+        if (File.Exists(ObservedPlayFile) && Same(Read<ObservedPlay>(ObservedPlayFile).Instance, id)) return;
+        Write(ObservedPlayFile, new ObservedPlay(id, sessionId ?? $"gui/{Guid.NewGuid():N}"));
+    }
+
+    // Called after checking that the game is closed, before changing its live save.
+    internal SaveBackup? FinishObservedPlay(bool autoBackup)
+    {
+        if (!File.Exists(ObservedPlayFile)) return null;
+        var play = Read<ObservedPlay>(ObservedPlayFile);
+        SaveBackup? backup = autoBackup && Same(play.Instance, ActiveId)
+            ? BackupAfterPlay(play.Instance, play.SessionId) : null;
+        File.Delete(ObservedPlayFile);
+        return backup;
+    }
+
     public void SyncActive()
     {
         using var guard = BeginOperation();
@@ -123,18 +148,58 @@ public sealed class ProfileStore
     public IReadOnlyList<SaveBackup> Backups(string id)
     {
         GetProfile(id);
-        string root = Path.Combine(ProfileDir(id), "Backups");
-        if (!Directory.Exists(root)) return [];
-        NoLink(root);
-        return Directory.EnumerateDirectories(root)
-            .Where(d => !Path.GetFileName(d).StartsWith('.') && File.Exists(Path.Combine(d, "backup.json")))
-            .Select(d => GetBackup(id, Path.GetFileName(d))).OrderByDescending(b => b.CreatedAt).ToList();
+        return ReadBackups(id).OrderByDescending(b => b.CreatedAt).ToList();
     }
 
     public SaveBackup Backup(string id)
     {
         using var guard = BeginOperation();
         return MakeBackup(GetProfile(id).Id, false);
+    }
+
+    public SaveBackup BackupAfterPlay(string id, string sessionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        using var guard = BeginOperation();
+        id = GetProfile(id).Id;
+        if (!Same(id, ActiveId))
+            throw new InvalidOperationException("プレイしたインスタンスが現在のセーブ保存先と一致しません。");
+
+        const int retentionLimit = 5;
+        var automatic = ReadBackups(id, playOnly: true)
+            .Where(b => !b.BeforeRestore && !string.IsNullOrWhiteSpace(b.PlaySessionId) && b.CreatedAt != default)
+            .OrderByDescending(b => b.CreatedAt).ThenByDescending(b => b.Id, StringComparer.Ordinal).ToList();
+        var current = automatic.FirstOrDefault(b => b.PlaySessionId == sessionId) ?? MakeBackup(id, false, sessionId);
+        // Retire each expired snapshot by rename before removing its files. A retry can
+        // finish cleanup after interruption without exposing a partially deleted backup.
+        string retired = Path.Combine(manager, ".expired-play-backup");
+        CleanTree(retired);
+        foreach (var expired in automatic.Where(b => b.Id != current.Id).Skip(retentionLimit - 1))
+        {
+            Directory.Move(BackupDir(id, expired.Id), retired);
+            CleanTree(retired);
+        }
+        return current;
+    }
+
+    private IEnumerable<SaveBackup> ReadBackups(string id, bool playOnly = false)
+    {
+        string root = Path.Combine(ProfileDir(id), "Backups");
+        NoLink(root);
+        if (!Directory.Exists(root)) yield break;
+        foreach (string dir in Directory.EnumerateDirectories(root, playOnly ? "play-*" : "*"))
+        {
+            string name = Path.GetFileName(dir);
+            if (name.StartsWith('.') || !File.Exists(Path.Combine(dir, "backup.json"))) continue;
+            SaveBackup backup;
+            try { backup = GetBackup(id, name); }
+            catch (Exception ex) when (playOnly && ex is JsonException or InvalidDataException)
+            {
+                // A record of unknown origin must never be included in retention.
+                continue;
+            }
+            yield return backup;
+        }
     }
 
     public void Restore(string id, string backupId)
@@ -149,7 +214,7 @@ public sealed class ProfileStore
         if (Same(id, ActiveId)) InstallLive(ProfileSave(id), id);
     }
 
-    private SaveBackup MakeBackup(string id, bool beforeRestore)
+    private SaveBackup MakeBackup(string id, bool beforeRestore, string? playSessionId = null)
     {
         string source = ProfileSave(id);
         if (Same(id, ActiveId)) CaptureLive(source);
@@ -157,7 +222,11 @@ public sealed class ProfileStore
         RequireDirectory(source);
         var now = DateTimeOffset.Now;
         string suffix = Guid.NewGuid().ToString("N")[..8];
-        var backup = new SaveBackup($"{now:yyyyMMdd-HHmmss-fff}-{suffix}", now, beforeRestore);
+        string prefix = playSessionId == null ? "" : "play-";
+        var backup = new SaveBackup($"{prefix}{now:yyyyMMdd-HHmmss-fff}-{suffix}", now, beforeRestore)
+        {
+            PlaySessionId = playSessionId
+        };
         string destination = BackupDir(id, backup.Id);
         string stage = Path.Combine(manager, ".backup-" + Guid.NewGuid().ToString("N"));
         try

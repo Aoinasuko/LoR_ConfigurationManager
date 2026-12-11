@@ -55,12 +55,24 @@ internal static class ProfileDialogs
         return dialog.ShowDialog() == true ? (name.Text.Trim(), copySave.IsChecked == true, copyMods.IsChecked == true) : null;
     }
 
-    internal static GameInstallation? Settings(Window owner, GameInstallation current)
+    internal static GameInstallation? Settings(Window owner, GameInstallation current, bool canEditFolders)
     {
-        var (dialog, body) = Build(owner, "フォルダ設定", 650);
+        var (dialog, body) = Build(owner, "設定", 650);
+        var autoBackup = new CheckBox
+        {
+            Content = "ゲームプレイ終了後に自動でバックアップを取る",
+            IsChecked = current.AutoBackupAfterPlay
+        };
+        body.Children.Add(autoBackup);
+        body.Children.Add(Label("ゲーム終了時のバックアップはインスタンスごとに最新5件を保持します。", 12));
+        body.Children.Add(new Separator { Margin = new Thickness(0, 8, 0, 4) });
+        if (!canEditFolders)
+            body.Children.Add(Label("フォルダを変更するにはゲームを終了し、元の環境に戻してください。", 12));
+        var folders = new StackPanel { IsEnabled = canEditFolders };
+        body.Children.Add(folders);
         TextBox Folder(string label, string path)
         {
-            body.Children.Add(Label(label));
+            folders.Children.Add(Label(label));
             var row = new DockPanel();
             var browse = new Button { Content = "参照…", Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(6, 0, 0, 0) };
             DockPanel.SetDock(browse, Dock.Right);
@@ -71,7 +83,7 @@ internal static class ProfileDialogs
                 if (Directory.Exists(box.Text)) picker.InitialDirectory = box.Text;
                 if (picker.ShowDialog(dialog) == true) box.Text = picker.FolderName;
             };
-            row.Children.Add(browse); row.Children.Add(box); body.Children.Add(row);
+            row.Children.Add(browse); row.Children.Add(box); folders.Children.Add(row);
             return box;
         }
         var game = Folder("ゲーム本体（LibraryOfRuina.exe のあるフォルダ）", current.GameDirectory);
@@ -92,16 +104,21 @@ internal static class ProfileDialogs
             if (found.GameDirectory.Length == 0) { MessageBox.Show(dialog, "ゲーム本体を検出できませんでした。参照から指定してください。"); return; }
             game.Text = found.GameDirectory; workshop.Text = found.WorkshopDirectory; save.Text = found.SaveDirectory;
         };
-        body.Children.Add(detect);
+        folders.Children.Add(detect);
         GameInstallation? result = null;
         Actions(dialog, body, "保存", () =>
         {
-            var candidate = new GameInstallation(game.Text.Trim(), workshop.Text.Trim(), save.Text.Trim());
-            if (candidate.GameDirectory.Length > 0) candidate.ValidateGame();
-            if (candidate.WorkshopDirectory.Length > 0 && !Path.IsPathFullyQualified(candidate.WorkshopDirectory))
-                throw new ArgumentException("Workshop の絶対パスを入力してください。");
-            if (!Path.IsPathFullyQualified(candidate.SaveDirectory)) throw new ArgumentException("セーブの絶対パスを入力してください。");
-            new ProfileStore(AppContext.BaseDirectory, candidate.SaveDirectory).ValidateLive();
+            var candidate = current with { AutoBackupAfterPlay = autoBackup.IsChecked == true };
+            if (canEditFolders)
+                candidate = candidate with { GameDirectory = game.Text.Trim(), WorkshopDirectory = workshop.Text.Trim(), SaveDirectory = save.Text.Trim() };
+            if (!current.HasSameFolders(candidate))
+            {
+                if (candidate.GameDirectory.Length > 0) candidate.ValidateGame();
+                if (candidate.WorkshopDirectory.Length > 0 && !Path.IsPathFullyQualified(candidate.WorkshopDirectory))
+                    throw new ArgumentException("Workshop の絶対パスを入力してください。");
+                if (!Path.IsPathFullyQualified(candidate.SaveDirectory)) throw new ArgumentException("セーブの絶対パスを入力してください。");
+                new ProfileStore(AppContext.BaseDirectory, candidate.SaveDirectory).ValidateLive();
+            }
             result = candidate;
         });
         return dialog.ShowDialog() == true ? result : null;

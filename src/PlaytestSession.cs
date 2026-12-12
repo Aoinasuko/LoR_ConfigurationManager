@@ -55,6 +55,7 @@ internal static class PlaytestSession
             state.Instance = target.Id;
             state.PreviousId = manager.Profiles.ActiveId;
             state.Installation = manager.Game;
+            manager.PrepareForPlay(target);
             if (state.PreviousId != null)
             {
                 if (!profiles.Any(p => Same(p.Id, state.PreviousId)))

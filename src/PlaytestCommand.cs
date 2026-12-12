@@ -80,7 +80,7 @@ internal static class PlaytestCommand
         var manager = new EnvironmentManager(root, GameInstallation.Load(root));
         var profile = manager.Profiles.List().FirstOrDefault(p => p.Id.Equals(instance, StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException($"インスタンスが見つかりません。 {instance}");
-        var catalog = manager.Scan();
+        var catalog = manager.SelectableMods();
         if (requested == null)
         {
             var enabled = profile.SelectedMods.ToHashSet(StringComparer.OrdinalIgnoreCase);

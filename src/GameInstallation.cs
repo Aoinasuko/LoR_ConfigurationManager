@@ -9,6 +9,8 @@ namespace RuinaProfiles;
 public sealed record GameInstallation(string GameDirectory, string WorkshopDirectory, string SaveDirectory)
 {
     public bool AutoBackupAfterPlay { get; init; } = true;
+    public bool AutoUpdateDevelopmentMods { get; init; }
+    public DevelopmentMod[] DevelopmentMods { get; init; } = [];
 
     private const string AppId = "1256670";
     private const string Executable = "LibraryOfRuina.exe";
@@ -71,7 +73,8 @@ public sealed record GameInstallation(string GameDirectory, string WorkshopDirec
     {
         GameDirectory = Normalize(GameDirectory, allowEmpty: true),
         WorkshopDirectory = Normalize(WorkshopDirectory, allowEmpty: true),
-        SaveDirectory = Normalize(SaveDirectory, allowEmpty: false)
+        SaveDirectory = Normalize(SaveDirectory, allowEmpty: false),
+        DevelopmentMods = DevelopmentMods ?? []
     };
 
     private static string Normalize(string? path, bool allowEmpty)

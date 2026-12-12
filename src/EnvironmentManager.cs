@@ -23,6 +23,23 @@ internal sealed class EnvironmentManager
 
     public IReadOnlyList<ModEntry> Scan() => Mods.Scan(Game.GameDirectory, Game.WorkshopDirectory, LocalMods);
 
+    // A newly registered project can be selected before its first automatic copy.
+    // Deployment always scans the files actually present after the update.
+    public IReadOnlyList<ModEntry> SelectableMods()
+    {
+        var installed = Scan();
+        if (!Game.AutoUpdateDevelopmentMods) return installed;
+        var catalog = installed.ToList();
+        foreach (var item in Game.DevelopmentMods)
+        {
+            var target = Path.Combine(LocalMods, item.TargetFolder);
+            if (Path.Exists(target)) continue;
+            catalog.Add(new ModEntry($"Local:{item.TargetFolder}", $"{item.TargetFolder}（初回適用時に更新）",
+                item.PackageId, ModSource.Local, target, null, null, null));
+        }
+        return catalog;
+    }
+
     public static void EnsureGameClosed()
     {
         if (GameInstallation.IsGameRunning())
@@ -32,12 +49,34 @@ internal sealed class EnvironmentManager
     public void Recover()
     {
         EnsureGameClosed();
+        Mods.RecoverDevelopmentUpdates(LocalMods);
         Profiles.Recover();
         if (!Pending) return;
         var change = JsonSerializer.Deserialize<Change>(File.ReadAllBytes(Journal))
             ?? throw new InvalidDataException("環境の切替記録を読み込めません。");
         Mods.RecoverDeployment(Game.GameDirectory, Game.SaveDirectory);
         Finish(change, change.Target == null ? [] : Scan());
+    }
+
+    public int UpdateDevelopmentMods(IReadOnlyList<DevelopmentMod> items)
+    {
+        EnsureGameClosed();
+        if (Pending || File.Exists(Path.Combine(Root, "Instance", ".manager", "switch.json")))
+            throw new InvalidOperationException("前回の環境切り替えを完了してから、開発中のMODを更新してください。");
+        return Mods.UpdateDevelopmentMods(LocalMods, items);
+    }
+
+    // Only explicit applications and launches refresh development files. Recovery and
+    // playtest teardown must be able to restore a profile while its source is offline.
+    public int PrepareForPlay(ProfileInfo profile)
+    {
+        EnsureGameClosed();
+        Game.ValidateGame();
+        Mods.RecoverDevelopmentUpdates(LocalMods);
+        if (!Game.AutoUpdateDevelopmentMods) return 0;
+        var selected = profile.SelectedMods.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var updates = Game.DevelopmentMods.Where(m => selected.Contains($"Local:{m.TargetFolder}")).ToArray();
+        return updates.Length == 0 ? 0 : UpdateDevelopmentMods(updates);
     }
 
     public void ChangeTo(ProfileInfo? profile)

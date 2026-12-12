@@ -135,7 +135,7 @@ public partial class MainWindow : Window
 
     private async Task Reload(string? selectId)
     {
-        catalog = await Task.Run(manager.Scan);
+        catalog = await Task.Run(manager.SelectableMods);
         var instances = manager.Profiles.List();
         profiles = instances.ToDictionary(p => p.Id, KeyComparer);
         refreshingList = true;
@@ -265,14 +265,21 @@ public partial class MainWindow : Window
     {
         if (selected is not { } profile) return;
         if (manager.Profiles.ActiveId == null && !Confirm("環境の適用", $"「{profile.Name}」のMODとセーブをゲームに適用します。現在の環境は退避し、後から戻せます。\n\nSteam Cloud が有効だと別のセーブが同期されることがあります。Steam のゲームのプロパティで Cloud を無効にしてから適用してください。", "適用する")) return;
-        await Run("環境を適用中…", async () =>
+        await Run(manager.Game.AutoUpdateDevelopmentMods ? "開発中のMODを確認して環境を適用中…" : "環境を適用中…", async () =>
         {
+            int updated = await Task.Run(() => manager.PrepareForPlay(profile));
+            if (updated > 0)
+            {
+                catalog = await Task.Run(manager.SelectableMods);
+                ShowProfile();
+            }
             await Task.Run(() => manager.ChangeTo(profile));
-            Status.Text = $"「{profile.Name}」のMODとセーブを適用しました。";
+            string info = updated > 0 ? $"開発中のMODを {updated} 件更新しました。 " : "";
+            Status.Text = info + $"「{profile.Name}」のMODとセーブを適用しました。";
             if (launch)
             {
                 manager.Game.LaunchModded();
-                Status.Text = $"Steam に「{profile.Name}」のMOD有効起動を依頼しました。";
+                Status.Text = info + $"Steam に「{profile.Name}」のMOD有効起動を依頼しました。";
             }
         });
     }
@@ -297,18 +304,28 @@ public partial class MainWindow : Window
             bool CanEditFolders() => !manager.Pending &&
                 !File.Exists(Path.Combine(manager.Root, "Instance", ".manager", "switch.json")) &&
                 manager.Profiles.ActiveId == null && !GameInstallation.IsGameRunning();
-            var settings = ProfileDialogs.Settings(this, manager.Game, CanEditFolders());
+            async Task<int> Update(DevelopmentMod[] items)
+            {
+                int changed = await Task.Run(() => manager.UpdateDevelopmentMods(items));
+                catalog = await Task.Run(manager.SelectableMods);
+                ShowProfile();
+                Status.Text = changed == 0 ? "開発中のMODはすべて最新です。" : $"開発中のMODを {changed} 件更新しました。";
+                return changed;
+            }
+            var settings = ProfileDialogs.Settings(this, manager.Game, CanEditFolders(), Update);
             if (settings == null) return;
             bool foldersChanged = !manager.Game.HasSameFolders(settings);
+            bool reloadMods = foldersChanged || settings.AutoUpdateDevelopmentMods != manager.Game.AutoUpdateDevelopmentMods ||
+                !settings.DevelopmentMods.SequenceEqual(manager.Game.DevelopmentMods);
             await Run("設定を保存中…", async () =>
             {
                 if (foldersChanged && !CanEditFolders())
                     throw new InvalidOperationException("フォルダを変更するにはゲームを終了し、元の環境に戻してください。");
                 var replacement = new EnvironmentManager(manager.Root, settings);
-                var scanned = foldersChanged ? await Task.Run(replacement.Scan) : catalog;
+                var scanned = reloadMods ? await Task.Run(replacement.SelectableMods) : catalog;
                 settings.Save(manager.Root);
                 manager = replacement;
-                if (foldersChanged) { catalog = scanned; ShowProfile(); }
+                if (reloadMods) { catalog = scanned; ShowProfile(); }
                 Status.Text = "設定を保存しました。";
             });
         }
